@@ -1,0 +1,401 @@
+# ae-mcp API index: a compact, hand-written summary of the After Effects ExtendScript API.
+# Format: "## Class :: description" starts a block; each following line is one member.
+# "## guide:topic :: title" blocks are returned whole. Verify anything uncertain live with members(obj).
+
+## guide:basics :: How code runs in ae-mcp
+Code runs inside After Effects as ExtendScript (ES3 JavaScript), in one undo group per call (Edit > Undo undoes the whole call).
+Return a value by assigning `result = ...` or by ending with an expression; a top-level `return` also works.
+Values come back as JSON. AE objects come back as summaries: items {id, name, typeName}, layers {index, name, comp}, properties {matchName, path, value}.
+Helpers: log(...) adds lines to the output; describe(obj, depth) gives a plain-data view; members(obj) lists an object's real properties and methods via reflection.
+Lookup helpers: findComp(name), findItem(name, typeName?), findItems(name | testFunction), activeComp(), toJSON(value).
+Never call alert(), confirm(), prompt(), saveWithDialog(), importFileWithDialog() or anything that opens a dialog: AE waits for a click and the call hangs until timeout.
+Collections are 1-based: app.project.item(1), comp.layer(1), group.property(1), prop.keyTime(1).
+Time is in seconds. frame = Math.round(time / comp.frameDuration). Colors are arrays of 0-1 floats.
+Prefer matchNames ("ADBE Position") over display names ("Position"): they work in every AE language.
+
+## guide:es3 :: ExtendScript language rules (ES3)
+No let/const (use var), no arrow functions, no template literals, no classes, no destructuring, no default parameters.
+No Array.prototype.map/filter/forEach/indexOf/reduce, no Object.keys, no String.prototype.trim, no JSON object: write for loops; use the toJSON(value) helper.
+Date, Math, RegExp, String.split/replace/indexOf/substring, Array.push/join/slice/splice/sort work.
+`instanceof` works for AE classes: CompItem, FootageItem, FolderItem, AVLayer, TextLayer, ShapeLayer, CameraLayer, LightLayer, Property, PropertyGroup, MaskPropertyGroup.
+$.writeln() prints to the ExtendScript console (not returned); use log() instead. $.sleep(ms) pauses. $.os is the OS string.
+system.callSystem("shell command") runs a command and returns its stdout as a string.
+
+## guide:undo :: Undo groups
+Each execute call is wrapped in app.beginUndoGroup / app.endUndoGroup, named after the `undo_name` argument (default "ae-mcp").
+Pass undo_name="" (empty) for read-only calls if you do not want an entry in the undo history; nothing is recorded anyway when nothing changes.
+app.executeCommand(app.findMenuCommandId("Undo ae-mcp")) is not reliable; ask the user to press Cmd+Z instead.
+
+## guide:selection :: Working with what the user has selected
+app.project.activeItem — the item in the active viewer/panel (a CompItem when a comp timeline is active), or null.
+app.project.selection — Array of selected items in the Project panel.
+comp.selectedLayers — Array of selected layers. comp.selectedProperties — Array of selected properties and groups.
+prop.selectedKeys — Array of selected keyframe indexes on a property.
+
+## guide:properties :: Reaching properties (transform, effects, masks, text)
+layer.property("ADBE Transform Group").property("ADBE Position") — by matchName (recommended).
+Shortcuts: layer.transform.position, layer.transform.scale, layer.transform.rotation, layer.transform.opacity, layer.transform.anchorPoint.
+3D rotation: "ADBE Rotate X", "ADBE Rotate Y", "ADBE Rotate Z", "ADBE Orientation". Separated position: "ADBE Position_0", "ADBE Position_1", "ADBE Position_2" (prop.dimensionsSeparated = true first).
+Effects: layer.property("ADBE Effect Parade") is the effect stack; .addProperty(effectMatchName) adds one; .property(i) / .property("name") gets one.
+Masks: layer.property("ADBE Mask Parade").addProperty("ADBE Mask Atom") returns a MaskPropertyGroup; its shape is .property("ADBE Mask Shape").
+Text: layer.property("ADBE Text Properties").property("ADBE Text Document") is Source Text (shortcut layer.text.sourceText).
+Markers: layer.property("ADBE Marker"); comp markers: comp.markerProperty.
+Time remap: layer.timeRemapEnabled = true, then layer.property("ADBE Time Remapping").
+Walk a group: for (var i = 1; i <= group.numProperties; i++) { var p = group.property(i); p.name, p.matchName, p.propertyType }.
+
+## guide:keyframes :: Animating properties
+prop.setValueAtTime(t, value) adds or updates a key. prop.setValuesAtTimes([t1, t2], [v1, v2]) sets many at once (fast).
+prop.numKeys, prop.keyTime(i), prop.keyValue(i), prop.nearestKeyIndex(t), prop.removeKey(i) (remove from the last index down).
+Interpolation: prop.setInterpolationTypeAtKey(i, KeyframeInterpolationType.BEZIER, KeyframeInterpolationType.BEZIER); types LINEAR, BEZIER, HOLD.
+Easing: var e = new KeyframeEase(0, 33.33); prop.setTemporalEaseAtKey(i, [e], [e]) — one KeyframeEase per dimension (3 for 3D non-spatial props like Scale; 1 for spatial Position).
+prop.valueAtTime(t, false) reads the value with the expression applied; true reads the pre-expression value.
+
+## guide:expressions :: Expressions
+prop.expression = "wiggle(2, 20)"; prop.expressionEnabled; prop.expressionError (string, empty when fine); prop.canSetExpression.
+After setting an expression, read prop.expressionError to verify it compiles.
+app.project.expressionEngine — "javascript-1.0" (modern JS in expressions) or "extendscript" (legacy).
+app.project.autoFixExpressions(oldText, newText) rewrites references after renaming.
+
+## guide:text :: Text layers
+var l = comp.layers.addText("Hello"); var src = l.property("ADBE Text Properties").property("ADBE Text Document");
+var td = src.value; td.text = "New"; td.fontSize = 72; td.fillColor = [1, 1, 1]; td.font = "Arial-BoldMT"; td.justification = ParagraphJustification.CENTER_JUSTIFY; src.setValue(td);
+Change the TextDocument copy and set it back with setValue: assigning to src.value.text directly does nothing.
+Fonts use PostScript names. app.fonts.allFonts lists installed fonts (AE 24+).
+Box text: comp.layers.addBoxText([width, height], "text").
+Per-character styling (AE 24+): td.characterRange(start, end) returns a CharacterRange with font, fontSize, fillColor...
+
+## guide:shapes :: Shape layers
+var s = comp.layers.addShape(); var contents = s.property("ADBE Root Vectors Group");
+var g = contents.addProperty("ADBE Vector Group"); var gc = g.property("ADBE Vectors Group");
+var rect = gc.addProperty("ADBE Vector Shape - Rect"); rect.property("ADBE Vector Rect Size").setValue([400, 200]);
+Ellipse: "ADBE Vector Shape - Ellipse" with "ADBE Vector Ellipse Size". Star/polygon: "ADBE Vector Shape - Star".
+Free path: var p = gc.addProperty("ADBE Vector Shape - Group"); var sh = new Shape(); sh.vertices = [[0,0],[100,0],[100,100]]; sh.closed = true; p.property("ADBE Vector Shape").setValue(sh);
+Fill: gc.addProperty("ADBE Vector Graphic - Fill") with "ADBE Vector Fill Color" ([r,g,b,a]) and "ADBE Vector Fill Opacity".
+Stroke: "ADBE Vector Graphic - Stroke" with "ADBE Vector Stroke Color", "ADBE Vector Stroke Width".
+Trim paths: "ADBE Vector Filter - Trim" with "ADBE Vector Trim Start", "ADBE Vector Trim End", "ADBE Vector Trim Offset". Repeater: "ADBE Vector Filter - Repeater".
+Group transform: g.property("ADBE Vector Transform Group") with "ADBE Vector Position", "ADBE Vector Scale", "ADBE Vector Rotation", "ADBE Vector Group Opacity".
+Add shapes and fills inside a group's "ADBE Vectors Group", in the order they should stack (fill/stroke after the paths they paint).
+
+## guide:import :: Importing footage
+var io = new ImportOptions(new File("/path/shot.0001.exr")); io.sequence = true; var item = app.project.importFile(io);
+io.importAs = ImportAsType.COMP for layered PSD/AI files (check io.canImportAs(ImportAsType.COMP) first); ImportAsType.FOOTAGE, COMP_CROPPED_LAYERS, PROJECT.
+io.forceAlphabetical = true for sequences with gaps.
+Interpretation: item.mainSource.conformFrameRate = 24; item.mainSource.alphaMode = AlphaMode.PREMULTIPLIED; item.mainSource.loop = 2.
+Move into a folder: item.parentFolder = folderItem. New folder: app.project.items.addFolder("Plates").
+Relink: footage.replace(new File(path)); sequence: footage.replaceWithSequence(new File(firstFrame), false).
+
+## guide:render :: Rendering
+For finished renders prefer the `render` tool: it runs aerender in a separate process, so the AE interface stays usable.
+app.project.renderQueue.render() renders in the open AE but blocks it (and this call) until finished.
+Queue a comp: var rq = app.project.renderQueue.items.add(comp); var om = rq.outputModule(1); om.applyTemplate("High Quality"); om.file = new File("/out/name.mov");
+Templates: rq.templates (render settings names) and om.templates (output module names). rq.applyTemplate("Best Settings").
+The output module template decides the file format (H.264, "High Quality" QuickTime, "TIFF Sequence with Alpha"...): the extension in om.file or the render tool's `output` does not.
+Status: rq.status (RQItemStatus.QUEUED, DONE, RENDERING, ERR_STOPPED, USER_STOPPED, NEEDS_OUTPUT, UNQUEUED). Set rq.render = false to skip an item.
+Settings as data: om.getSettings(GetSettingsFormat.STRING) and om.setSettings({"Output File Info": {"Full Flat Path": "/out/x.mov"}}).
+Still frame of a comp: comp.saveFrameToPng(time, new File("/tmp/frame.png")) (works in recent AE, not in the official docs).
+
+## guide:markers :: Markers
+var m = new MarkerValue("comment"); m.duration = 2; m.label = 3; layer.property("ADBE Marker").setValueAtTime(t, m);
+Comp markers: comp.markerProperty.setValueAtTime(t, m). Read: prop.keyValue(i).comment, prop.keyTime(i).
+m.chapter, m.url, m.frameTarget, m.cuePointName, m.eventCuePoint, m.protectedRegion; m.setParameters({key: "value"}), m.getParameters().
+
+## guide:effects-matchnames :: Common effect matchNames (verify with app.effects)
+app.effects is an Array of {displayName, matchName, category, version} for every installed effect: search it to find a matchName.
+To learn a parameter's matchName, add the effect and walk effect.property(i).matchName.
+Gaussian Blur "ADBE Gaussian Blur 2"; Fast Box Blur "ADBE Box Blur2"; Directional Blur "ADBE Motion Blur"; Camera Lens Blur "ADBE Camera Lens Blur".
+Fill "ADBE Fill"; Tint "ADBE Tint"; Tritone "ADBE Tritone"; Hue/Saturation "ADBE HUE SATURATION"; Levels "ADBE Easy Levels2"; Curves "ADBE CurvesCustom"; Exposure "ADBE Exposure2"; Lumetri Color "ADBE Lumetri".
+Glow "ADBE Glo2"; Drop Shadow "ADBE Drop Shadow"; Gradient Ramp "ADBE Ramp"; Fractal Noise "ADBE Fractal Noise"; Turbulent Displace "ADBE Turbulent Displace"; Transform "ADBE Geometry2".
+Mattes: Simple Choker "ADBE Simple Choker"; Matte Choker "ADBE Matte Choker"; Extract "ADBE Extract".
+Expression controls: Slider "ADBE Slider Control" (value "ADBE Slider Control-0001"), Checkbox "ADBE Checkbox Control", Color "ADBE Color Control", Point "ADBE Point Control", 3D Point "ADBE Point3D Control", Angle "ADBE Angle Control", Layer "ADBE Layer Control", Dropdown "ADBE Dropdown Control".
+
+## Global :: Functions and objects available everywhere
+app : Application — the running After Effects
+system.callSystem(command) -> String — run a shell command, return stdout
+timeToCurrentFormat(time, fps, isDuration?) -> String — seconds to the project's timecode/frames display
+currentFormatToTime(formattedTime, fps, isDuration?) -> Number — timecode/frames string to seconds
+generateRandomNumber() -> Number — random 0-1 (Math.random can repeat between script runs)
+writeLn(text) — write a line in the Info panel; clearOutput() clears it
+File(path) / Folder(path) — file system objects: .fsName, .exists, .name, .parent, .open/.read/.write/.close, Folder.getFiles(mask), Folder.create(), File.remove()
+Folder.temp, Folder.desktop, Folder.myDocuments, Folder.userData — standard folders
+$.fileName, $.os, $.sleep(ms), $.writeln(text), $.gc() — ExtendScript runtime helpers
+
+## Application :: app, the running After Effects
+app.project : Project — the open project (always exists, may be empty)
+app.version : String — e.g. "26.2.1x2"; app.buildName, app.buildNumber
+app.language : Language — UI language (Language.ENGLISH, FRENCH, SPANISH, ...)
+app.isRenderEngine : Boolean — true when running as a render engine; app.isWatchFolder
+app.effects : Array — installed effects {displayName, matchName, category, version}
+app.fonts : FontsObject — installed fonts (AE 24+): allFonts, fontsWithDefaultDesignAxes, getFontsByPostScriptName(name), getFontsByFamilyNameAndStyleName(family, style)
+app.settings : Settings — persistent settings: getSetting(section, key), saveSetting(section, key, value), haveSetting(section, key)
+app.preferences : Preferences — AE preferences: getPrefAsString/Long/Float/Bool(section, key, PREFType.PREF_Type_MACHINE_INDEPENDENT), savePrefAsString(...), havePref(...)
+app.activeViewer : Viewer — the focused viewer, or null; viewer.type, viewer.views[0].options.zoom
+app.memoryInUse : Number — bytes used
+app.availableGPUAccelTypes : Array — GPU acceleration types available
+app.newProject() -> Project — close the current project (prompts if unsaved: avoid) and start a new one; save first
+app.open(file) -> Project — open a project file (prompts if the current one has unsaved changes: save first)
+app.beginUndoGroup(name) / app.endUndoGroup() — group changes into one undo step (ae-mcp does this for you)
+app.executeCommand(id) — run a menu command by id; app.findMenuCommandId(menuText) -> Number
+app.purge(PurgeTarget.ALL_CACHES) — free memory caches (ALL_CACHES, UNDO_CACHES, SNAPSHOT_CACHES, IMAGE_CACHES, ALL_MEMORY_CACHES)
+app.scheduleTask(code, delayMs, repeat) -> Number; app.cancelTask(id)
+app.setMemoryUsageLimits(imageCachePercentage, maximumMemoryPercentage)
+app.saveProjectOnCrash : Boolean; app.onError : Function — error callback
+app.quit() — quit After Effects (do not use without asking the user)
+
+## Project :: app.project, the open project
+project.file : File — the saved .aep, or null if never saved
+project.dirty : Boolean — has unsaved changes
+project.items : ItemCollection — every item; project.numItems : Number; project.item(index) -> Item (1-based)
+project.itemByID(id) -> Item; project.layerByID(id) -> Layer (AE 22+)
+project.rootFolder : FolderItem — the top of the Project panel
+project.activeItem : Item — the active comp/footage, or null
+project.selection : Array — selected items in the Project panel
+project.renderQueue : RenderQueue
+project.bitsPerChannel : Number — 8, 16 or 32
+project.linearBlending : Boolean; project.linearizeWorkingSpace : Boolean
+project.workingSpace : String — color profile name; project.workingGamma : Number
+project.colorManagementSystem : ColorManagementSystem — ADOBE or OCIO (AE 24+); project.ocioConfigurationFile, project.workingColorSpace (OCIO), project.displayColorSpace
+project.expressionEngine : String — "javascript-1.0" or "extendscript"
+project.timeDisplayType : TimeDisplayType — TIMECODE or FRAMES; project.framesCountType, project.displayStartFrame, project.feetFramesFilmType
+project.gpuAccelType : GpuAccelType — CUDA, METAL, OPENCL, SOFTWARE
+project.toolType : ToolType — the active tool
+project.revision : Number — increases with every change; project.xmpPacket : String
+project.save(file?) -> Boolean — save (to file when given: Save As)
+project.close(CloseOptions.DO_NOT_SAVE_CHANGES | SAVE_CHANGES | PROMPT_TO_SAVE_CHANGES) -> Boolean
+project.importFile(ImportOptions) -> Item — import a file or sequence (see guide:import)
+project.importPlaceholder(name, width, height, frameRate, duration) -> FootageItem
+project.consolidateFootage() -> Number; project.removeUnusedFootage() -> Number; project.reduceProject(arrayOfItems) -> Number
+project.autoFixExpressions(oldText, newText) — fix expressions after a rename
+project.setDefaultImportFolder(folder) -> Boolean
+project.showWindow(Boolean) — show/hide the Project panel
+project.replaceFont(fromFont, toFont) -> Boolean (AE 24+)
+
+## ItemCollection :: project.items / folder.items
+items.length : Number; items[i] (1-based)
+items.addComp(name, width, height, pixelAspect, duration, frameRate) -> CompItem — e.g. addComp("Main", 1920, 1080, 1, 10, 24)
+items.addFolder(name) -> FolderItem
+
+## Item :: base of CompItem, FootageItem, FolderItem
+item.id : Number — stable id within the project
+item.name : String; item.comment : String; item.label : Number (0-16 label color)
+item.typeName : String — "Composition", "Footage" or "Folder" (localized: compare with instanceof when possible)
+item.parentFolder : FolderItem — set it to move the item
+item.selected : Boolean
+item.guides : Array; item.addGuide(orientation, position) -> Number; item.removeGuide(index); item.setGuide(position, index)
+item.remove() — delete from the project
+
+## AVItem :: base of CompItem and FootageItem (things with pictures/sound)
+avItem.width, avItem.height : Number — pixels; avItem.pixelAspect : Number
+avItem.duration : Number — seconds; avItem.frameRate : Number; avItem.frameDuration : Number (1/frameRate)
+avItem.hasVideo, avItem.hasAudio : Boolean; avItem.footageMissing : Boolean
+avItem.time : Number — current time in the item's viewer
+avItem.usedIn : Array — comps that use this item
+avItem.useProxy : Boolean; avItem.proxySource : FootageSource
+avItem.setProxy(file); avItem.setProxyWithSequence(file, forceAlphabetical); avItem.setProxyWithSolid(color, name, w, h, pixelAspect); avItem.setProxyWithPlaceholder(name, w, h, frameRate, duration); avItem.setProxyToNone()
+avItem.isMediaReplacementCompatible : Boolean
+
+## CompItem :: a composition (extends AVItem)
+comp.layers : LayerCollection — add layers here; comp.numLayers : Number
+comp.layer(index) / comp.layer(name) / comp.layer(otherLayer, relativeIndex) -> Layer
+comp.selectedLayers : Array; comp.selectedProperties : Array
+comp.activeCamera : CameraLayer — the camera in use, or null
+comp.bgColor : Array — [r, g, b] 0-1
+comp.displayStartTime : Number — seconds; comp.displayStartFrame : Number
+comp.workAreaStart, comp.workAreaDuration : Number — seconds
+comp.duration, comp.frameRate, comp.width, comp.height, comp.pixelAspect — writable on comps
+comp.frameBlending, comp.motionBlur : Boolean — comp switches; comp.shutterAngle, comp.shutterPhase, comp.motionBlurSamplesPerFrame, comp.motionBlurAdaptiveSampleLimit
+comp.draft3d : Boolean; comp.hideShyLayers : Boolean
+comp.renderer : String — e.g. "ADBE Advanced 3d", "ADBE Ernst" (Cinema 4D), "ADBE Calder"; comp.renderers lists them
+comp.resolutionFactor : Array — [x, y] downsampling (1 = full)
+comp.preserveNestedFrameRate, comp.preserveNestedResolution : Boolean
+comp.dropFrame : Boolean
+comp.markerProperty : Property — comp markers
+comp.motionGraphicsTemplateName : String; comp.motionGraphicsTemplateControllerCount : Number
+comp.duplicate() -> CompItem
+comp.openInViewer() -> Viewer
+comp.exportAsMotionGraphicsTemplate(overwrite, filePath) -> Boolean
+comp.getMotionGraphicsTemplateControllerName(index); comp.setMotionGraphicsControllerName(index, name)
+comp.saveFrameToPng(time, file) — write one rendered frame as PNG (not in the official docs; recent AE)
+
+## FootageItem :: imported footage, solids and placeholders (extends AVItem)
+footage.file : File — the source file, or null for solids
+footage.mainSource : FootageSource — interpretation (FileSource, SolidSource or PlaceholderSource)
+footage.replace(file); footage.replaceWithSequence(file, forceAlphabetical); footage.replaceWithSolid(color, name, w, h, pixelAspect); footage.replaceWithPlaceholder(name, w, h, frameRate, duration)
+footage.openInViewer() -> Viewer
+
+## FootageSource :: footage.mainSource, the interpretation
+src.alphaMode : AlphaMode — IGNORE, STRAIGHT, PREMULTIPLIED; src.invertAlpha : Boolean; src.premulColor : Array; src.hasAlpha : Boolean
+src.conformFrameRate : Number — 0 = use native; src.nativeFrameRate, src.displayFrameRate : Number
+src.fieldSeparationType : FieldSeparationType — OFF, UPPER_FIELD_FIRST, LOWER_FIELD_FIRST; src.highQualityFieldSeparation, src.removePulldown
+src.isStill : Boolean; src.loop : Number
+src.guessAlphaMode(); src.guessPulldown(PulldownMethod.PULLDOWN_3_2 | ADVANCE_24P)
+fileSource.file : File; fileSource.missingFootagePath : String; fileSource.reload()
+solidSource.color : Array — [r, g, b]
+
+## FolderItem :: a folder in the Project panel
+folder.items : ItemCollection; folder.numItems : Number; folder.item(index) -> Item (1-based)
+
+## LayerCollection :: comp.layers, adds new layers at the top
+layers.length : Number; layers[i] (1-based)
+layers.add(item, duration?) -> AVLayer — put a footage item or comp in the comp
+layers.addSolid(color, name, width, height, pixelAspect, duration?) -> AVLayer — color [r,g,b] 0-1
+layers.addNull(duration?) -> AVLayer
+layers.addText(sourceText?) -> TextLayer; layers.addBoxText([width, height], sourceText?) -> TextLayer
+layers.addVerticalText(sourceText?); layers.addVerticalBoxText([w, h], sourceText?)
+layers.addShape() -> ShapeLayer
+layers.addCamera(name, [centerX, centerY]) -> CameraLayer
+layers.addLight(name, [centerX, centerY]) -> LightLayer
+layers.byName(name) -> Layer — first layer with this name, or null
+layers.precompose([layerIndexes], name, moveAllAttributes) -> CompItem — returns the new comp
+
+## Layer :: base of every layer (also a PropertyGroup)
+layer.index : Number — 1 = top; layer.id : Number (AE 22+)
+layer.name : String; layer.comment : String; layer.label : Number (0-16)
+layer.containingComp : CompItem
+layer.enabled : Boolean — video switch (eye); layer.solo, layer.shy, layer.locked, layer.selected : Boolean
+layer.inPoint, layer.outPoint, layer.startTime : Number — seconds; layer.stretch : Number (percent, 100 = normal)
+layer.time : Number — current comp time
+layer.parent : Layer — set to parent (null to unparent); layer.setParentWithJump(newParent?) keeps the current position
+layer.hasVideo, layer.active, layer.nullLayer, layer.isNameSet : Boolean
+layer.autoOrient : AutoOrientType — NO_AUTO_ORIENT, ALONG_PATH, CAMERA_OR_POINT_OF_INTEREST, CHARACTERS_TOWARD_CAMERA
+layer.activeAtTime(time) -> Boolean
+layer.property(name | matchName | index) -> Property/PropertyGroup; layer.transform is the Transform group; effects: layer.property("ADBE Effect Parade"); masks: layer.property("ADBE Mask Parade")
+layer.moveToBeginning(); layer.moveToEnd(); layer.moveAfter(layer); layer.moveBefore(layer)
+layer.duplicate() -> Layer; layer.copyToComp(comp) — copy into another comp (lands on top)
+layer.applyPreset(file) — apply an .ffx animation preset
+layer.remove()
+
+## AVLayer :: footage, comp, solid, null, shape and text layers (extends Layer)
+avLayer.source : AVItem — the footage/comp/solid behind the layer
+avLayer.width, avLayer.height : Number — source size
+avLayer.adjustmentLayer, avLayer.guideLayer, avLayer.threeDLayer, avLayer.threeDPerChar, avLayer.environmentLayer : Boolean
+avLayer.blendingMode : BlendingMode — NORMAL, ADD, SCREEN, MULTIPLY, OVERLAY, SOFT_LIGHT, LINEAR_DODGE, DIFFERENCE, ...
+avLayer.preserveTransparency, avLayer.motionBlur, avLayer.effectsActive, avLayer.collapseTransformation, avLayer.frameBlending : Boolean
+avLayer.frameBlendingType : FrameBlendingType — NO_FRAME_BLEND, FRAME_MIX, PIXEL_MOTION
+avLayer.quality : LayerQuality — BEST, DRAFT, WIREFRAME; avLayer.samplingQuality : LayerSamplingQuality — BICUBIC, BILINEAR
+avLayer.timeRemapEnabled : Boolean
+avLayer.audioEnabled : Boolean; avLayer.hasAudio : Boolean; avLayer.audioActiveAtTime(time)
+avLayer.trackMatteType : TrackMatteType — ALPHA, ALPHA_INVERTED, LUMA, LUMA_INVERTED, NO_TRACK_MATTE
+avLayer.setTrackMatte(matteLayer, TrackMatteType.ALPHA) (AE 23+); avLayer.removeTrackMatte(); avLayer.trackMatteLayer : AVLayer; avLayer.isTrackMatte, avLayer.hasTrackMatte : Boolean
+avLayer.replaceSource(newItem, fixExpressions)
+avLayer.sourceRectAtTime(time, includeExtents) -> {top, left, width, height}
+avLayer.calculateTransformFromPoints(pointTopLeft, pointTopRight, pointBottomRight) -> Object
+avLayer.openInViewer() -> Viewer
+
+## TextLayer :: text layer (extends AVLayer)
+textLayer.text.sourceText : Property — its value is a TextDocument (see guide:text)
+textLayer.property("ADBE Text Properties").property("ADBE Text Animators").addProperty("ADBE Text Animator") — add a text animator
+
+## ShapeLayer :: shape layer (extends AVLayer)
+shapeLayer.property("ADBE Root Vectors Group") — Contents (see guide:shapes)
+
+## CameraLayer :: camera (extends Layer)
+camera.property("ADBE Camera Options Group") — options: "ADBE Camera Zoom", "ADBE Camera Depth of Field", "ADBE Camera Focus Distance", "ADBE Camera Aperture", "ADBE Camera Blur Level"
+camera.transform.pointOfInterest, camera.transform.position, camera.transform.orientation
+
+## LightLayer :: light (extends Layer)
+light.lightType : LightType — PARALLEL, SPOT, POINT, AMBIENT, ENVIRONMENT (AE 24+); light.lightSource : AVItem — image for an Environment light
+light.property("ADBE Light Options Group") — "ADBE Light Intensity", "ADBE Light Color", "ADBE Light Cone Angle", "ADBE Light Cone Feather 2", "ADBE Casts Shadows"
+
+## PropertyBase :: shared by Property and PropertyGroup (layers too)
+prop.name : String (settable on effects, masks, shape groups); prop.matchName : String — language-independent id
+prop.propertyIndex : Number; prop.propertyDepth : Number — 0 for a layer
+prop.propertyType : PropertyType — PROPERTY, INDEXED_GROUP, NAMED_GROUP
+prop.parentProperty : PropertyGroup; prop.propertyGroup(levelsUp?) -> PropertyGroup
+prop.enabled : Boolean (effects, masks; see canSetEnabled); prop.active : Boolean; prop.selected : Boolean; prop.elided : Boolean
+prop.isModified, prop.isEffect, prop.isMask : Boolean
+prop.duplicate() -> PropertyBase; prop.moveTo(newIndex); prop.remove()
+
+## PropertyGroup :: a group of properties (Transform, Effects, an effect, Masks, shape groups...)
+group.numProperties : Number
+group.property(index | name | matchName) -> PropertyBase (1-based index)
+group.canAddProperty(matchName) -> Boolean
+group.addProperty(matchName) -> PropertyBase — add an effect, mask, shape item, text animator...
+
+## MaskPropertyGroup :: one mask (extends PropertyGroup)
+mask.maskMode : MaskMode — NONE, ADD, SUBTRACT, INTERSECT, LIGHTEN, DARKEN, DIFFERENCE
+mask.inverted, mask.rotoBezier, mask.locked : Boolean; mask.maskMotionBlur : MaskMotionBlur; mask.color : Array
+mask.maskFeatherFalloff : MaskFeatherFalloff — FFO_LINEAR, FFO_SMOOTH
+mask.property("ADBE Mask Shape") — a Shape; "ADBE Mask Feather", "ADBE Mask Opacity", "ADBE Mask Offset" (Mask Expansion)
+
+## Property :: a single animatable value
+prop.value : any — current value (read only: use setValue)
+prop.setValue(value) — only when numKeys == 0 (otherwise use setValueAtTime)
+prop.valueAtTime(time, preExpression) -> value
+prop.setValueAtTime(time, value); prop.setValuesAtTimes(times[], values[]); prop.setValueAtKey(keyIndex, value)
+prop.propertyValueType : PropertyValueType — OneD, TwoD, ThreeD, TwoD_SPATIAL, ThreeD_SPATIAL, COLOR, SHAPE, TEXT_DOCUMENT, MARKER, LAYER_INDEX, MASK_INDEX, CUSTOM_VALUE, NO_VALUE
+prop.unitsText : String; prop.hasMin, prop.hasMax : Boolean; prop.minValue, prop.maxValue : Number
+prop.isTimeVarying, prop.isSpatial, prop.canVaryOverTime : Boolean
+prop.numKeys : Number; prop.keyTime(i) -> Number; prop.keyValue(i) -> value; prop.nearestKeyIndex(time) -> Number
+prop.addKey(time) -> Number — index of the new key; prop.removeKey(i)
+prop.selectedKeys : Array; prop.keySelected(i) -> Boolean; prop.setSelectedAtKey(i, Boolean)
+prop.keyInInterpolationType(i), prop.keyOutInterpolationType(i) -> KeyframeInterpolationType; prop.setInterpolationTypeAtKey(i, inType, outType?)
+prop.keyInTemporalEase(i), prop.keyOutTemporalEase(i) -> Array of KeyframeEase; prop.setTemporalEaseAtKey(i, inEaseArray, outEaseArray?)
+prop.setTemporalContinuousAtKey(i, Boolean); prop.setTemporalAutoBezierAtKey(i, Boolean)
+prop.keyInSpatialTangent(i), prop.keyOutSpatialTangent(i); prop.setSpatialTangentsAtKey(i, inTangent, outTangent?); prop.setSpatialContinuousAtKey(i, Boolean); prop.setSpatialAutoBezierAtKey(i, Boolean)
+prop.setRovingAtKey(i, Boolean); prop.keyRoving(i)
+prop.keyLabel(i) -> Number; prop.setLabelAtKey(i, label) (AE 22.6+)
+prop.expression : String; prop.expressionEnabled : Boolean; prop.expressionError : String; prop.canSetExpression : Boolean
+prop.dimensionsSeparated : Boolean; prop.isSeparationLeader, prop.isSeparationFollower : Boolean; prop.getSeparationFollower(dim) -> Property
+prop.isDropdownEffect : Boolean; prop.setPropertyParameters(["A", "B"]) — menu items of a Dropdown Control
+prop.canAddToMotionGraphicsTemplate(comp); prop.addToMotionGraphicsTemplate(comp); prop.addToMotionGraphicsTemplateAs(comp, name)
+prop.alternateSource : AVItem; prop.canSetAlternateSource : Boolean; prop.setAlternateSource(item) — media replacement in MOGRTs
+
+## KeyframeEase :: easing for one dimension of a key
+new KeyframeEase(speed, influence) — influence 0.1-100 (percent); 33.33 is AE's Easy Ease
+ease.speed : Number; ease.influence : Number
+
+## TextDocument :: value of a Source Text property
+new TextDocument(text)
+td.text : String; td.font : String (PostScript name); td.fontFamily, td.fontStyle : String (read-only); td.fontSize : Number
+td.fillColor, td.strokeColor : Array [r,g,b]; td.applyFill, td.applyStroke : Boolean; td.strokeWidth : Number; td.strokeOverFill : Boolean
+td.justification : ParagraphJustification — LEFT_JUSTIFY, CENTER_JUSTIFY, RIGHT_JUSTIFY, FULL_JUSTIFY_LASTLINE_LEFT/RIGHT/CENTER/FULL
+td.tracking : Number; td.leading : Number; td.autoLeading : Boolean; td.baselineShift : Number
+td.horizontalScale, td.verticalScale : Number; td.tsume : Number
+td.allCaps, td.smallCaps, td.fauxBold, td.fauxItalic, td.superscript, td.subscript : Boolean
+td.boxText, td.pointText : Boolean; td.boxTextSize : Array [w, h]; td.boxTextPos : Array
+td.characterRange(start, end) -> CharacterRange; td.paragraphRange(start, end) -> ParagraphRange (AE 24+)
+td.resetCharStyle(); td.resetParagraphStyle()
+
+## Shape :: value of a mask path or shape path
+new Shape(); shape.vertices : Array of [x, y]; shape.inTangents, shape.outTangents : Array of [x, y] (relative to each vertex); shape.closed : Boolean
+shape.featherSegLocs, shape.featherRelSegLocs, shape.featherRadii, shape.featherInterps, shape.featherTensions, shape.featherTypes — variable mask feather points
+
+## MarkerValue :: a marker (see guide:markers)
+new MarkerValue(comment, chapter?, url?, frameTarget?, cuePointName?, params?)
+marker.comment, marker.chapter, marker.url, marker.frameTarget, marker.cuePointName : String; marker.duration : Number; marker.label : Number
+marker.eventCuePoint, marker.protectedRegion : Boolean
+marker.getParameters() -> Object; marker.setParameters(object)
+
+## ImportOptions :: what and how to import (see guide:import)
+new ImportOptions(file); io.file : File
+io.importAs : ImportAsType — FOOTAGE, COMP, COMP_CROPPED_LAYERS, PROJECT; io.canImportAs(type) -> Boolean
+io.sequence : Boolean; io.forceAlphabetical : Boolean
+io.rangeStart, io.rangeEnd : Number — frame range of a sequence (AE 23.3+)
+
+## RenderQueue :: app.project.renderQueue
+rq.items : RQItemCollection — rq.items.add(comp) -> RenderQueueItem; rq.numItems; rq.item(i) -> RenderQueueItem (1-based)
+rq.rendering : Boolean; rq.render() — render everything queued (blocks AE); rq.pauseRendering(Boolean); rq.stopRendering()
+rq.canQueueInAME : Boolean; rq.queueInAME(renderImmediately) — send queued items to Adobe Media Encoder
+rq.showWindow(Boolean)
+
+## RenderQueueItem :: one comp in the render queue
+rqItem.comp : CompItem; rqItem.status : RQItemStatus; rqItem.render : Boolean — include in the next render
+rqItem.timeSpanStart, rqItem.timeSpanDuration : Number — seconds; rqItem.skipFrames : Number
+rqItem.outputModules : OMCollection — .add() -> OutputModule; rqItem.numOutputModules; rqItem.outputModule(i) -> OutputModule (1-based)
+rqItem.templates : Array — render settings template names; rqItem.applyTemplate(name); rqItem.saveAsTemplate(name)
+rqItem.getSettings(GetSettingsFormat.STRING) -> Object; rqItem.setSettings(object)
+rqItem.startTime : Date; rqItem.elapsedSeconds : Number; rqItem.logType : LogType; rqItem.onStatusChanged : Function
+rqItem.duplicate() -> RenderQueueItem; rqItem.remove()
+
+## OutputModule :: an output of a render queue item
+om.file : File — where to write; om.name : String
+om.templates : Array — output module template names; om.applyTemplate(name); om.saveAsTemplate(name)
+om.getSettings(GetSettingsFormat.STRING | STRING_SETTABLE | NUMBER) -> Object; om.setSettings(object)
+om.postRenderAction : PostRenderAction — NONE, IMPORT, IMPORT_AND_REPLACE_USAGE, SET_PROXY
+om.includeSourceXMP : Boolean
+om.remove()
+
+## Viewer :: a Composition/Layer/Footage viewer
+viewer.type : ViewerType — VIEWER_COMPOSITION, VIEWER_LAYER, VIEWER_FOOTAGE
+viewer.active : Boolean; viewer.maximized : Boolean; viewer.setActive()
+viewer.views : Array of View; view.options.zoom, view.options.exposure, view.options.checkerboards, view.options.fastPreview, view.options.channels
